@@ -1,0 +1,69 @@
+# Proposal v3 asynchronous slow-fast hierarchical policy configuration.
+# Reuses archived GelNeuro SNN (64-d 4-scale readout) and pretrained visual/tactile backbones.
+
+[ablation]
+# Ready-to-use ablation presets (aligned with Proposal Table 5.1):
+#   "full"               - 完整方法（RGB + GelSight + GelNeuro + 慢注意力 + 快 GRU + 迟滞门控残差）
+#   "slow_only"          - 仅慢层与慢任务头（关闭事件触觉、关闭快层 GRU、关闭快速残差头）
+#   "no_fast_head"       - 保留事件触觉与慢/快记忆（快摘要仍回传慢层），仅关闭快速残差动作头
+#   "no_event"           - 去事件触觉（仅 RGB + GelSight，验证 GelNeuro/Speck2f 模态收益）
+#   "no_gelsight"        - 去帧式触觉（仅 RGB + GelNeuro，验证左指 GelSight 收益）
+#   "no_obs_age"         - 去观测时效（关闭慢层时效惩罚与快层时效衰减）
+#   "no_executed_action" - 去已执行动作增量（用于“主动松手 vs 意外滑移”歧义消融）
+#   "no_slow_ref"        - 去慢参考（关闭跨指共有参考 w_k * r_t）
+#   "static_residual"    - 静态残差叠加（无门控，gate 恒为 1）
+#   "concat_slow"        - 慢层退化为最新特征拼接 MLP（去历史注意力）
+# 说明：将 preset 改为上述任意名称即可一键切换；当 preset = "full" 时，下方逐项开关完全生效。
+preset = "full"
+
+[memory]
+slow_slots = 4
+slow_dim = 64
+slow_heads = 4
+fast_dim = 64
+context_dim = 128
+frame_dim = 128
+event_dim = 64
+robot_dim = 16
+executed_dim = 8
+reference_dim = 16
+num_phases = 5
+phase_dim = 16
+event_age_dim = 8
+tau_norm_s = 0.1
+slow_ref_tau_s = 0.2
+max_obs_age_s = 1.0
+# 逐模块独立开关（可自由组合）
+use_rgb = true
+use_gelsight = true
+use_event_tactile = true
+use_fast_memory = true
+use_obs_age = true
+use_executed_action = true
+use_slow_reference = true
+slow_fusion_mode = "attention"  # "attention" | "concat"
+
+[models]
+rgb_encoder = "resnet18"
+tactile_encoder = "sparsh_dino_small"
+action_head = "mlp"
+frozen_encoders = true
+pretrained = true
+horizon = 16
+inference_steps = 10
+event_encoder = "snn"
+event_checkpoint = "artifacts/checkpoints/gelneuro-snn-20261111/final/all-data.pt"
+frozen_event_encoder = true
+event_bin_us = 1000
+
+[gate]
+mode = "event_hysteresis"       # "event_hysteresis" | "always_on" | "always_off"
+residual_stage = "stage1_gripper"  # "stage1_gripper" | "stage2_full"
+use_fast_head = true
+beta_contact = 1.0
+smooth_lambda = 0.35
+slope_kappa = 4.0
+threshold_theta = 1.0
+max_residual = 0.25
+action_clip = 1.5
+detach_memory_factor = 0.1
