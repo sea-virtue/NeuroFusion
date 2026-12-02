@@ -1,3 +1,5 @@
+> 2026-12-02 架构升级（分支 `feat/async-hierarchical-policy`）：已新增对齐开题报告 v3 的异步慢-快分层接触记忆、串行事件门控双动作头及 10 种配置化消融模式，原有底层 SNN、片上部署、夹爪驱动与单层基线保持不变。配置见 `configs/pipeline-hierarchical.toml`，使用与消融说明见 [分层策略文档](docs/hierarchical-policy.md)。
+
 > 最新夹爪实机（2026-11-12）：修正使能后目标刷新与 USB 延迟后，三次保持、八次小行程往返及正式驱动接口验证通过。当次复测结束已关闭使能；电流上限沿用设备值。详见[本次复测](docs/gripper-retest-20261112.md)。
 
 手动开合入口：`./scripts/gripper.sh status`、`./scripts/gripper.sh close --steps 12 --hold-seconds 2`、`./scripts/gripper.sh open --steps 12`。操作和实测说明见[夹爪手动控制](docs/gripper-manual-control.md)。
