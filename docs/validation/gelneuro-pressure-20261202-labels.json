@@ -1,0 +1,429 @@
+{
+  "label_basis": "Weak labels from manual review of prompt order and raw DVS bursts, before training. GelSight showed no clear pressure transition. No force or independent physical time reference.",
+  "quiet_meaning": "Selected low-activity intervals. May include still contact and settling after release.",
+  "time_mapping": "host_seconds_since_recording_start = slope * device_seconds + offset_s. Robust per-recording affine least squares over nonempty batch last-device times and host receipt, refit after rejecting residuals beyond max(12 ms, 4 MAD).",
+  "trials": {
+    "20261202T090932Z_press_release_a6bdeb98": [
+      [
+        "quiet",
+        1112037,
+        2463102
+      ],
+      [
+        "press",
+        2943481,
+        4644822
+      ],
+      [
+        "quiet",
+        5015114,
+        5815746
+      ],
+      [
+        "release",
+        6226069,
+        7016693
+      ],
+      [
+        "quiet",
+        7567127,
+        7847347
+      ]
+    ],
+    "20261202T090952Z_press_release_1d6d8872": [
+      [
+        "quiet",
+        518088,
+        2719087
+      ],
+      [
+        "press",
+        3149282,
+        3589482
+      ],
+      [
+        "quiet",
+        3919631,
+        5220222
+      ],
+      [
+        "release",
+        5560376,
+        5710444
+      ],
+      [
+        "quiet",
+        5990571,
+        6870970
+      ]
+    ],
+    "20261202T091012Z_press_release_9069b1e1": [
+      [
+        "quiet",
+        723769,
+        2174370
+      ],
+      [
+        "press",
+        2444481,
+        3274825
+      ],
+      [
+        "release",
+        5465733,
+        5605791
+      ],
+      [
+        "quiet",
+        5915919,
+        7576607
+      ]
+    ],
+    "20261202T091034Z_press_release_3c829dc3": [
+      [
+        "quiet",
+        608059,
+        2351314
+      ],
+      [
+        "press",
+        2650157,
+        3178114
+      ],
+      [
+        "quiet",
+        3616419,
+        5260059
+      ],
+      [
+        "release",
+        5638594,
+        5758132
+      ],
+      [
+        "quiet",
+        6066937,
+        7152736
+      ]
+    ],
+    "20261202T091052Z_press_release_5ae2f8ae": [
+      [
+        "quiet",
+        1499556,
+        2169627
+      ],
+      [
+        "press",
+        2559669,
+        3569776
+      ],
+      [
+        "release",
+        5539986,
+        5770010
+      ],
+      [
+        "quiet",
+        6270063,
+        6900130
+      ]
+    ],
+    "20261202T091123Z_press_release_647a7be8": [
+      [
+        "quiet",
+        2085501,
+        2305618
+      ],
+      [
+        "press",
+        2595772,
+        3496250
+      ],
+      [
+        "quiet",
+        4876984,
+        5197154
+      ],
+      [
+        "release",
+        5397261,
+        5777463
+      ],
+      [
+        "quiet",
+        6227702,
+        7208223
+      ]
+    ],
+    "20261202T091147Z_press_release_65af9bdc": [
+      [
+        "quiet",
+        518878,
+        2469710
+      ],
+      [
+        "press",
+        2769838,
+        3340081
+      ],
+      [
+        "quiet",
+        4030375,
+        4470563
+      ],
+      [
+        "quiet",
+        5120840,
+        6271330
+      ],
+      [
+        "release",
+        6721522,
+        6911603
+      ],
+      [
+        "quiet",
+        7271757,
+        7771970
+      ]
+    ]
+  },
+  "review_evidence": {
+    "20261202T090932Z_press_release_a6bdeb98": {
+      "host_intervals_s": [
+        [
+          "quiet",
+          0.95,
+          2.3
+        ],
+        [
+          "press",
+          2.78,
+          4.48
+        ],
+        [
+          "quiet",
+          4.85,
+          5.65
+        ],
+        [
+          "release",
+          6.06,
+          6.85
+        ],
+        [
+          "quiet",
+          7.4,
+          7.68
+        ]
+      ],
+      "device_to_host": {
+        "slope": 0.999211535102167,
+        "offset_s": -0.16116012436456167
+      },
+      "events_sha256": "a49cb93720f420b605c3eeb9ad3add7dd2441a2af6021d984ecf593dd6fc00a2"
+    },
+    "20261202T090952Z_press_release_1d6d8872": {
+      "host_intervals_s": [
+        [
+          "quiet",
+          0.45,
+          2.65
+        ],
+        [
+          "press",
+          3.08,
+          3.52
+        ],
+        [
+          "quiet",
+          3.85,
+          5.15
+        ],
+        [
+          "release",
+          5.49,
+          5.64
+        ],
+        [
+          "quiet",
+          5.92,
+          6.8
+        ]
+      ],
+      "device_to_host": {
+        "slope": 0.9995463229378221,
+        "offset_s": -0.06785320779154377
+      },
+      "events_sha256": "c090de6e4d84fedf7caacb1bb9350885bf00b376c69e49aada3aaba7e343f647"
+    },
+    "20261202T091012Z_press_release_9069b1e1": {
+      "host_intervals_s": [
+        [
+          "quiet",
+          0.65,
+          2.1
+        ],
+        [
+          "press",
+          2.37,
+          3.2
+        ],
+        [
+          "release",
+          5.39,
+          5.53
+        ],
+        [
+          "quiet",
+          5.84,
+          7.5
+        ]
+      ],
+      "device_to_host": {
+        "slope": 0.999585833316222,
+        "offset_s": -0.07346903939871546
+      },
+      "events_sha256": "f6ea2b3251df5a1d221fa357ab95738f5d851904902f0b60185e7fd4ba94cb8f"
+    },
+    "20261202T091034Z_press_release_3c829dc3": {
+      "host_intervals_s": [
+        [
+          "quiet",
+          0.55,
+          2.3
+        ],
+        [
+          "press",
+          2.6,
+          3.13
+        ],
+        [
+          "quiet",
+          3.57,
+          5.22
+        ],
+        [
+          "release",
+          5.6,
+          5.72
+        ],
+        [
+          "quiet",
+          6.03,
+          7.12
+        ]
+      ],
+      "device_to_host": {
+        "slope": 1.0038692431615102,
+        "offset_s": -0.06041136659944056
+      },
+      "events_sha256": "e73468e8d5c14b150d77af374a3b8e0cbbcb03ffb50fa06e99f378f7dd5b82f2"
+    },
+    "20261202T091052Z_press_release_5ae2f8ae": {
+      "host_intervals_s": [
+        [
+          "quiet",
+          1.4,
+          2.07
+        ],
+        [
+          "press",
+          2.46,
+          3.47
+        ],
+        [
+          "release",
+          5.44,
+          5.67
+        ],
+        [
+          "quiet",
+          6.17,
+          6.8
+        ]
+      ],
+      "device_to_host": {
+        "slope": 0.9998937321140237,
+        "offset_s": -0.09939681841301437
+      },
+      "events_sha256": "fa57e52b61a9b0dbcc184188e95250546b7ba0b5fc01a00c47bd123075a96861"
+    },
+    "20261202T091123Z_press_release_647a7be8": {
+      "host_intervals_s": [
+        [
+          "quiet",
+          2.04,
+          2.26
+        ],
+        [
+          "press",
+          2.55,
+          3.45
+        ],
+        [
+          "quiet",
+          4.83,
+          5.15
+        ],
+        [
+          "release",
+          5.35,
+          5.73
+        ],
+        [
+          "quiet",
+          6.18,
+          7.16
+        ]
+      ],
+      "device_to_host": {
+        "slope": 0.9994685963032851,
+        "offset_s": -0.04439237971904604
+      },
+      "events_sha256": "d44faba1c2f737702a2cb747e788c5f30e7620d2a874016fe0f1dc4e2a8904b8"
+    },
+    "20261202T091147Z_press_release_65af9bdc": {
+      "host_intervals_s": [
+        [
+          "quiet",
+          0.45,
+          2.4
+        ],
+        [
+          "press",
+          2.7,
+          3.27
+        ],
+        [
+          "quiet",
+          3.96,
+          4.4
+        ],
+        [
+          "quiet",
+          5.05,
+          6.2
+        ],
+        [
+          "release",
+          6.65,
+          6.84
+        ],
+        [
+          "quiet",
+          7.2,
+          7.7
+        ]
+      ],
+      "device_to_host": {
+        "slope": 0.9995737270524575,
+        "offset_s": -0.06865701302816642
+      },
+      "events_sha256": "132dc6d2660363e8cd09e03ccc0088c35aa604d1b3f7c185f92c566d17a48b34"
+    }
+  },
+  "excluded": {
+    "20261202T090913Z_press_release_bb558bf9": "Large bursts before/around press prompt (about 0.5–3.2 s), without a distinguishable release near or after the release prompt."
+  }
+}

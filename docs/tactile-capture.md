@@ -4,15 +4,16 @@
 
 ## 打开录制窗口
 
-在 WSL 终端中：
+在本机 Linux 桌面的终端执行。当前 GelSight 对应 `/dev/video6`。
 
 ```bash
 cd ~/neurofusion/neurofusion
-conda activate minist
-python -m neurofusion.capture gui
+PYTHONPATH=src .venv/live/bin/python -m neurofusion.capture gui --camera 6
 ```
 
-先关闭旧的 GelNeuro/GelSight 查看窗口，避免两个程序抢同一设备。GUI 的预览与录制使用同一条输入。**建议两路一起录**；只研究事件时可取消 `Also record GelSight`，或运行 `python -m neurofusion.capture gui --events-only`。
+如果重新插拔后编号变了，用 `ls -l /dev/v4l/by-id/*GelSight*-video-index0` 查看链接指向的 `videoN`，把 `--camera 6` 改成 `--camera N`。
+
+先关闭其他 GelNeuro 或 GelSight 查看窗口，避免争用设备。窗口默认同时录制两路，预览在点击 **Record new trial** 后随录制出现。只采 Speck 事件时，可取消勾选 **Also record GelSight**，也可以在启动命令末尾加 `--events-only`。
 
 ## 界面怎么操作
 
@@ -103,4 +104,74 @@ for metadata, rgb in iter_frames(trial):
 
 另实测 GUI 完整流程（打开预览→按钮录制→自动结束→后台全量检查）：`outputs/capture-gui-validation-20261104/` 的诊断回合保存123张图像、9个事件，检查通过。`outputs/capture-stop-validation-20261104/` 验证仅事件模式和提前停止：原始批次保留，无GelSight目录，状态为interrupted，不会误标成完整训练段。两类诊断都不计入人工标注训练数据。
 
-尚未实现：自动动作真值、精确跨设备时钟映射、固定设备时间窗重放到训练链、事件编码器监督训练/数据划分工具、数据集规模与泛化验证。当前提供原始采集、元信息、独立读取和完整性复核；不把它称为完整训练平台。
+采集器保留原始数据、设备时间戳和操作提示。各训练入口负责数据划分和设备时间分窗。自动采集动作真值及精确跨设备对时仍待验证。
+
+## GelNeuro 按压—松开分类（2026-12-02 录制）
+
+在 `data/raw/tactile/` 找到同一批次的 8 条拇指试次。重新解码并核对了 1,119 帧 GelSight 图像及 93,495 条 Speck 事件，8 条均通过完整性检查。其中 1 条在松开提示附近缺少可确认的事件响应，留下 7 条用于训练和评估。
+
+在训练前对照按压与松开提示、Speck 原始事件的密集区间及 GelSight 图像逐条复核。GelSight 图像没有提供清晰的动作边界。区间以操作提示和 Speck 事件复核得到的弱标签为准，通过逐试次拟合的主机接收时间和设备时间关系换算为设备微秒。过渡不清楚的区间从损失和评分中排除，原始录制保持原样。静止类也包含保持接触时的低活动区间。复核区间、原始事件哈希及排除理由见 [标注记录](validation/gelneuro-pressure-20261202-labels.json)。
+
+沿用滑动分类的 GelNeuro SCNN 脉冲卷积骨干、主机读出、整条录制三折留出和 macro F1 计算。使用归档滑动权重初始化骨干，重新初始化分类头，端到端微调 70 轮。每个时间窗为 10 ms。每折只从训练录制加载增强样本，留出折使用原始事件。合并三个留出折的混淆矩阵后计算 F1。
+
+| 类别 | F1 | 留出窗数 |
+| --- | ---: | ---: |
+| 静止 | 0.9631 | 2,104 |
+| 按压 | 0.6244 | 591 |
+| 松开 | 0.4976 | 193 |
+| Macro F1 | **0.6950** | 2,888 |
+
+只对含事件的已标注窗评分时，macro F1 为 **0.6753**。三折 macro F1 分别为 0.6859、0.8377、0.6018。246 个按压窗被判为松开。整体平移弱标签 −100、−50、+50、+100 ms 后，macro F1 分别为 0.6576、0.6942、0.6791、0.6621。
+
+本批次只覆盖同一采集会话和同一对象。对 11 月的 13 条气球录制另做跨批次回放，12 月全量模型的 macro F1 为 0.5101。旧气球模型在本批拇指数据上的 macro F1 为 0.3531。两批都使用弱标签。这些离线结果只覆盖已复核的区间。芯片部署与实时控制尚未验证。
+
+原始运行结果在 `outputs/gelneuro-pressure-20261202/`。查看 `cv/summary.json`、`timing-sensitivity.json` 和 `cross-session.json` 获取完整指标。供后续试用的权重是 `final/all-data.pt`，它使用 7 条纳入试次训练。拇指数据的 F1 来自三折留出评估。
+
+在仓库根目录运行下面的命令可复现三折和全量训练。每次复现使用新的输出目录。
+
+```bash
+export PYTHONPATH=src
+python_live=.venv/live/bin/python
+labels=docs/validation/gelneuro-pressure-20261202-labels.json
+run_dir=$(mktemp -d outputs/gelneuro-pressure-repro-XXXXXX)
+
+"$python_live" -m neurofusion.training.augment_gelneuro_temporal \
+  --pressure-labels "$labels" --out "$run_dir/augmented" --bin-ms 10
+
+training_args=(
+  --pressure-labels "$labels" --enhanced "$run_dir/augmented"
+  --init-checkpoint artifacts/checkpoints/gelneuro-snn-20261111/final/all-data.pt
+  --device cpu --bin-ms 10 --warmup 0 --transition 0 --epochs 70 --batch-size 3 --lr 0.001
+)
+"$python_live" -m neurofusion.training.train_gelneuro_unified_snn \
+  "${training_args[@]}" --out "$run_dir/cv"
+"$python_live" -m neurofusion.training.train_gelneuro_unified_snn \
+  "${training_args[@]}" --fit-all --out "$run_dir/final"
+"$python_live" -m neurofusion.training.validate_gelneuro_pressure \
+  --pressure-labels "$labels" --checkpoints "$run_dir/cv" --out "$run_dir/timing-sensitivity.json"
+```
+
+### 原始事件复核与 ON/OFF 分类读出
+
+逐条检查原生 128×128 事件的坐标、设备微秒和极性。7 条纳入试次中，按压区间的 ON 比例为 49.1%–69.3%，松开区间为 18.7%–36.2%。逐个 10 ms 窗核对后，确认现有 4×4 空间求和保留了两种极性的总数。分类提升可以在沿用 10 ms 更新步长和现有池化时实现。
+
+新增主机端因果分类读出。输入为多个历史时长内的事件数和 ON/OFF 比例。只用当前及历史数据，每 10 ms 输出一次分类。用原有三折与弱标签对比，正则强度只在每折的训练试次中选，留出数据用于最后评分。
+
+| 读出 | 全部已标注窗 macro F1 | 含事件的已标注窗 macro F1 |
+| --- | ---: | ---: |
+| 既有 SCNN | 0.6950 | 0.6753 |
+| 事件数 | 0.7084 | 0.6928 |
+| 事件数 + ON/OFF 极性 | **0.9163** | **0.9049** |
+
+极性读出的静止、按压和松开 F1 分别为 0.9889、0.9434 和 0.8167。三折 macro F1 为 0.9170、0.8815 和 0.9471。标注整体前移和后移 100 ms 后分别为 0.8776 和 0.8997。用 Demo 的默认阈值与连续确认逻辑回放留出录制，方向输出的 macro F1 为 0.9265，仅看含事件的窗时为 0.8827。该回放未执行真实夹爪控制。
+
+新读出在 11 月气球批次的 macro F1 为 0.5248。该批约 47% 的按压标注窗和 56% 的松开标注窗没有事件。本轮只在拇指同批留出评估达到 0.90，跨对象与时间边界仍需独立采集验证。
+
+可选的极性检查点由气球 Demo 的 `--pressure-checkpoint` 入口加载。默认启动脚本沿用原检查点。运行结果与实际事件示例位于 `outputs/gelneuro-pressure-20261202/polarity-readout/`，包括 `summary.json`、`demo-replay-defaults.json`、`all-data.pt`、`event-intervals.csv`、`event-example.csv` 和 `event-maps.png`。
+
+```bash
+PYTHONPATH=src .venv/live/bin/python -m neurofusion.training.train_gelneuro_pressure_readout \
+  --pressure-labels docs/validation/gelneuro-pressure-20261202-labels.json \
+  --transfer-labels outputs/gelneuro-pressure-20261120/pressure-labels.json \
+  --out outputs/gelneuro-pressure-polarity-repro
+```

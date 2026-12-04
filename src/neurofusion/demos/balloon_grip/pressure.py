@@ -33,12 +33,16 @@ class PressureModel:
 
     def __init__(self, checkpoint, confidence, release_confidence):
         import torch
+        from ...models.gelneuro_pressure_readout import PRESSURE_READOUT_KIND, GelNeuroPressureReadout
         from ...models.gelneuro_unified_snn import GelNeuroUnifiedSNN
 
         saved = torch.load(checkpoint, map_location='cpu', weights_only=True)
-        if saved.get('kind') != 'unified-iaf-pressure' or tuple(saved['classes']) != self.classes:
+        kind = saved.get('kind')
+        if kind not in ('unified-iaf-pressure', PRESSURE_READOUT_KIND) or tuple(saved['classes']) != self.classes:
             raise ValueError('Expected a GelNeuro quiet/press/release checkpoint')
-        self.model = GelNeuroUnifiedSNN.from_checkpoint(saved).eval()
+        self.use_polarity_readout = kind == PRESSURE_READOUT_KIND
+        model_class = GelNeuroPressureReadout if self.use_polarity_readout else GelNeuroUnifiedSNN
+        self.model = model_class.from_checkpoint(saved).eval()
         self.bin_us = self.model.bin_us
         self.windows = EventWindows(self.bin_us, self.bin_us)
         self.confidence = confidence
@@ -64,8 +68,13 @@ class PressureModel:
 
         with torch.inference_mode():
             counts = count_bins([events], begin, end, self.bin_us, 'cpu')
-            task, _, self.state = self.model(counts, self.state)
-            quiet, press, release = task[0, -1].softmax(-1).tolist()
+            if self.use_polarity_readout:
+                logits, self.state = self.model(counts[0].sum(dim=(-2, -1)), self.state)
+                last = logits[-1]
+            else:
+                task, _, self.state = self.model(counts, self.state)
+                last = task[0, -1]
+            quiet, press, release = last.softmax(-1).tolist()
         self.recent_counts.append(len(events))
         direction = None
         if sum(self.recent_counts) >= 3:
