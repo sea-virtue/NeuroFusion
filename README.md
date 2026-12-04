@@ -20,6 +20,22 @@ bash demos/slip-recatch/run.sh --dry-run
 
 核心设计：RGB 编码后缓存任务上下文 `c`；GelSight 新帧、GelNeuro 事件包、机器人状态及已执行动作，通过确定顺序更新同一份接触记忆 `h`；控制时刻独立读取最新状态，经统一动作头生成动作提案。
 
+## Isaac Sim 仿真
+
+本机 Isaac Sim 5.1 和 Isaac Lab 2.3 使用独立的 `.venv/isaacsim-5.1`（Python 3.11）。资产在外层项目目录的 `assets/`，按机械臂、触觉传感器、物体、场景、材质和配置分类。常用模型路径和来源映射见[资产目录说明](../assets/README.md)。启动脚本通过 `NEUROFUSION_ASSETS` 提供资产根目录。迁移和验证日志保存在 `outputs/isaacsim/`。
+
+```bash
+bash scripts/isaacsim.sh          # 启动 Isaac Sim
+bash scripts/isaacsim.sh --check  # 无窗口检查 CUDA、本地 Franka 资产和物理步进
+bash scripts/isaacsim.sh --franka-demo  # 在窗口中演示抓取方块并移到目标区
+bash scripts/isaacsim.sh --franka-demo --headless  # 无窗口跑同一个抓放任务
+bash scripts/isaacsim.sh --gelsight-demo --headless --output-dir outputs/isaacsim/gelsight-mini  # 独立 GelSight Mini 下压/回弹与触觉相机成像验证
+```
+
+抓放演示使用本机迁移的 Franka USD 和 Isaac Sim 自带的 RMPflow 控制器。任务确认方块被抬起、落到目标区并停稳后打印 `FRANKA_PICK_PLACE_PASS`。
+
+GelSight Mini 独立验证使用本机迁移的 TacEx `Case.usd`、`Gelpad_extremly_high_res.usd` 与内置相机，执行竖直下压、保压、抬起回弹，同时采集 FEM 位移和内置相机 RGB/深度图，通过后打印 `GELSIGHT_PRESS_PASS`。
+
 ## 早期合成演示（历史入口）
 
 以下为原WSL研究环境；当前独立夹爪使用上文 `.venv/live` 入口，安装见开发说明。
