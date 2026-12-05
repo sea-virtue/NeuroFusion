@@ -36,6 +36,17 @@ bash scripts/isaacsim.sh --gelsight-demo --headless --output-dir outputs/isaacsi
 
 GelSight Mini 独立验证使用本机迁移的 TacEx `Case.usd`、`Gelpad_extremly_high_res.usd` 与内置相机，执行竖直下压、保压、抬起回弹，同时采集 FEM 位移和内置相机 RGB/深度图，通过后打印 `GELSIGHT_PRESS_PASS`。
 
+### 动态小车 RGB 跟随
+
+```bash
+bash scripts/isaacsim.sh --tracking-demo
+bash scripts/isaacsim.sh --tracking-demo --headless --output outputs/isaacsim/dynamic-tracking
+```
+
+从独立资产包安装 Racecar USD 至 `assets/objects/vehicles/racecar/racecar.usda`。`assets/` 默认与代码仓库同级，也可通过 `NEUROFUSION_ASSETS` 指定其他资产根目录。仿真启动时也可用 `--vehicle-usd` 指定替代模型。小车按可重复的预设轨迹移动，固定场景相机从 RGB 中定位车顶红色标记，Franka 用 RMPflow 在接触面上方跟随。遮挡或掉帧时保持当前位置。通过 `--franka-usd` 可指定本地机械臂资产，默认优先使用项目的 TacEx 资产，其次使用 Isaac Sim 的 Franka 资源。
+
+`rgb_replay.npz` 记录原始 RGB 与模拟读取时刻，读取时刻作为采集时间代理。`following.csv` 另存定位估计、模拟真值与末端位姿。`scripts/isaacsim_tracking.py` 内的 `load_rgb_observations()` 在 v3 策略环境里读入同一份 NPZ 并生成 `HierarchicalObservation`，归一化与裁剪由已有的图像编码器处理。RMPflow 是跟随基线，训练后的 v3 控制还需要本体反馈和动作到仿真执行器的映射。
+
 ## 早期合成演示（历史入口）
 
 以下为原WSL研究环境；当前独立夹爪使用上文 `.venv/live` 入口，安装见开发说明。

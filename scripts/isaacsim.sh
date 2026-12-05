@@ -31,6 +31,11 @@ if [[ ${1:-} == --gelsight-demo ]]; then
     exec "$python" -u "$root/scripts/isaacsim_gelsight.py" "$@"
 fi
 
+if [[ ${1:-} == --tracking-demo ]]; then
+    shift
+    exec "$python" -u "$root/scripts/isaacsim_tracking.py" "$@"
+fi
+
 ros_libraries="$environment/lib/python3.11/site-packages/isaacsim/exts/isaacsim.ros2.bridge/humble/lib"
 if [[ -z ${ROS_DISTRO:-} && -d "$ros_libraries" ]]; then
     export ROS_DISTRO=humble
