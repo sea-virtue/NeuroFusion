@@ -4,6 +4,8 @@
 
 | 入口 | 用途 |
 | --- | --- |
+| **[开发总览与接续文档](docs/DEVELOPMENT.md)** | **当前最新开发思路、已完成模块、踩坑复盘、验证基线与跨设备接续起点** |
+| [双触觉与移动平台仿真设计](docs/isaacsim-dual-tactile-mobile.md) | 11-DoF 双触觉整机、移动载体与双 RealSense AnyGrasp 仿真细节 |
 | [slip-recatch](demos/slip-recatch/README.md) | 触觉滑动检测与夹爪重抓取，默认使用 Speck 片上骨干 |
 | [balloon-grip](demos/balloon-grip/README.md) | 双触觉气球夹持，跟随悬挂砝码的下拉与回弹 |
 | [Speck 工具](tools/speck/README.md) | 通用片上导出、部署与恢复 |
@@ -30,11 +32,16 @@ bash scripts/isaacsim.sh --check  # 无窗口检查 CUDA、本地 Franka 资产�
 bash scripts/isaacsim.sh --franka-demo  # 在窗口中演示抓取方块并移到目标区
 bash scripts/isaacsim.sh --franka-demo --headless  # 无窗口跑同一个抓放任务
 bash scripts/isaacsim.sh --gelsight-demo --headless --output-dir outputs/isaacsim/gelsight-mini  # 独立 GelSight Mini 下压/回弹与触觉相机成像验证
+bash scripts/isaacsim.sh --dual-tactile-demo --headless --output-dir outputs/isaacsim/dual-tactile  # 11-DoF 双触觉整机（Speck 事件相机 + GelSight Mini）验证
+bash scripts/isaacsim.sh --car-demo  # 11-DoF 双触觉整机 + 夹爪下方有界自由跑动小车场景
+bash scripts/isaacsim.sh --anygrasp-demo --num-fish 2  # 双 RealSense + AnyGrasp 动态抓鱼闭环（1/2 条多色鱼）
 ```
 
 抓放演示使用本机迁移的 Franka USD 和 Isaac Sim 自带的 RMPflow 控制器。任务确认方块被抬起、落到目标区并停稳后打印 `FRANKA_PICK_PLACE_PASS`。
 
 GelSight Mini 独立验证使用本机迁移的 TacEx `Case.usd`、`Gelpad_extremly_high_res.usd` 与内置相机，执行竖直下压、保压、抬起回弹，同时采集 FEM 位移和内置相机 RGB/深度图，通过后打印 `GELSIGHT_PRESS_PASS`。
+
+双触觉整机（Speck 事件相机 + GelSight Mini）与自由跑动移动载体（小车尺寸匹配、运动学设计取舍、坐标约定及后续任务路线）的详细说明见[双触觉与移动平台仿真设计说明](docs/isaacsim-dual-tactile-mobile.md)。
 
 ### 动态小车 RGB 跟随
 

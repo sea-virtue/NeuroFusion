@@ -30,6 +30,18 @@ if [[ ${1:-} == --gelsight-demo ]]; then
     shift
     exec "$python" -u "$root/scripts/isaacsim_gelsight.py" "$@"
 fi
+if [[ ${1:-} == --dual-tactile-demo ]]; then
+    shift
+    exec "$python" -u "$root/scripts/isaacsim_dual_tactile.py" "$@"
+fi
+if [[ ${1:-} == --car-demo ]]; then
+    shift
+    exec "$python" -u "$root/scripts/isaacsim_franka_car.py" "$@"
+fi
+if [[ ${1:-} == --anygrasp-demo ]]; then
+    shift
+    exec "$python" -u "$root/scripts/isaacsim_anygrasp_fish.py" "$@"
+fi
 
 if [[ ${1:-} == --tracking-demo ]]; then
     shift
