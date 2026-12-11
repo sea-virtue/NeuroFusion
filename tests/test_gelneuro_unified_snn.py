@@ -114,5 +114,57 @@ class UnifiedSNNTests(unittest.TestCase):
         torch.testing.assert_close(coarse,fine[:,4::5],rtol=2e-5,atol=2e-6)
 
 
+    def test_80dim_polarity_traces_causality_and_upgrade(self):
+        from neurofusion.models.snn_adapter import SNNPacketEncoder
+
+        base = GelNeuroUnifiedSNN(bin_us=10_000).eval()
+        ckpt = {
+            "model": base.state_dict(),
+            "bin_us": 10_000,
+            "native_feature_step_us": 1_000,
+            "input_gain": base.input_gain,
+        }
+        upgraded = GelNeuroUnifiedSNN.from_checkpoint(
+            ckpt, bin_us=10_000, include_polarity_traces=True,
+        ).eval()
+        self.assertEqual(upgraded.feature_dim, 80)
+
+        # Synthetic counts: first half ON-dominant (press), second half OFF-dominant (release).
+        x = torch.zeros(2, 10, 2, 32, 32)
+        x[:, :5, 1, 10:22, 10:22] = 2.0
+        x[:, 5:, 0, 10:22, 10:22] = 2.0
+
+        with torch.inference_mode():
+            z64, _ = base.encode(x)
+            z80, state = upgraded.encode(x)
+            self.assertEqual(tuple(z80.shape), (2, 10, 80))
+            # Bit-identical 64-dim SNN tangent features preserved.
+            torch.testing.assert_close(z80[..., :64], z64)
+            # Streaming causality: chunked == full.
+            first, s1 = upgraded.encode(x[:, :4])
+            second, _ = upgraded.encode(x[:, 4:], s1)
+            torch.testing.assert_close(z80, torch.cat([first, second], 1), atol=1e-6, rtol=1e-5)
+            # Silence stays strictly zero.
+            quiet, _ = upgraded.encode(torch.zeros_like(x))
+            self.assertEqual(float(quiet.abs().max()), 0.0)
+            # ON-dominant press has positive global balance; OFF-dominant release flips negative.
+            self.assertGreater(float(z80[0, 3, 64]), 0.3)
+            self.assertLess(float(z80[0, 9, 64]), -0.2)
+            # Quantization and Speck2f core budget remain intact.
+            q, _ = upgraded.quantized_copy()
+            qz, _ = q.encode(x)
+            self.assertEqual(tuple(qz.shape), (2, 10, 80))
+            self.assertIsNotNone(upgraded.resource_estimate()["candidate_cores"])
+
+        # SNNPacketEncoder exposes 80 dims and strips auxiliary classification heads.
+        adapter = SNNPacketEncoder(bin_us=1000, load_checkpoint=False, include_polarity_traces=True).eval()
+        self.assertEqual(adapter.output_dim, 80)
+        self.assertIsInstance(adapter.encoder.head, torch.nn.Identity)
+        self.assertIsInstance(adapter.encoder.pressure_head, torch.nn.Identity)
+        pkt = torch.tensor([[60, 60, 100, 1], [62, 62, 500, 1], [64, 64, 900, 0]], dtype=torch.int64)
+        with torch.inference_mode():
+            feat, _ = adapter([pkt], 0, 1000)
+        self.assertEqual(tuple(feat.shape), (1, 80))
+
 if __name__=="__main__":
     unittest.main()

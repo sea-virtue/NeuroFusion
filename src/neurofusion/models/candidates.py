@@ -18,10 +18,13 @@ class CandidateConfig:
     event_checkpoint: str | None = None
     frozen_event_encoder: bool = True
     event_bin_us: int = 1000
+    event_include_polarity_traces: bool | None = None
 
     def __post_init__(self):
         if self.event_encoder not in ('cnn', 'snn'):
             raise ValueError('event_encoder must be cnn or snn')
+        if self.event_include_polarity_traces is not None and type(self.event_include_polarity_traces) is not bool:
+            raise TypeError('event_include_polarity_traces must be bool or None')
         if type(self.frozen_event_encoder) is not bool or type(self.event_bin_us) is not int or self.event_bin_us <= 0:
             raise ValueError('Event freeze flag/time step invalid')
         if self.rgb_encoder not in ('resnet18', 'dinov2_vits14'):

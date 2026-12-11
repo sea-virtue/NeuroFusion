@@ -1,4 +1,4 @@
-"""Causal Speck-shaped IAF encoder with an explicitly host-side trace readout."""
+"""Causal Speck-shaped IAF encoder with an explicitly host-side multi-scale trace readout."""
 from itertools import permutations
 import math
 
@@ -92,17 +92,63 @@ def trace_readout(spikes,trace,decay):
     return _Trace.apply(spikes,trace,decay)
 
 
+def polarity_trace_readout(counts, polarity_trace, decay, rate_scale, eps=1.5):
+    """Causal 4-scale host-side polarity & spatial-concentration readout.
+
+    Extracts 4 scale-invariant / physics-grounded features at each of the
+    4 time scales (50, 150, 500, 1500 ms) from raw [B, T, 2, 32, 32] OFF/ON
+    event counts, yielding 16 continuous features that preserve normal
+    press/release polarity balance even under sparse soft-object contact.
+    """
+    center = counts[:, :, :, 8:24, 8:24].sum(dim=(-2, -1))  # [B, T, 2] (OFF, ON)
+    total = counts.sum(dim=(-2, -1))                        # [B, T, 2] (OFF, ON)
+    ring = (total - center).clamp_min(0.)
+    streams = torch.cat((center, ring), dim=-1) * float(rate_scale)  # [B, T, 4]
+    trace = polarity_trace
+    history = []
+    for current in streams.unbind(1):
+        trace = trace * decay + current.unsqueeze(1) * (1. - decay)
+        history.append(trace)
+    all_trace = torch.stack(history, 1)  # [B, T, 4_scales, 4_streams]
+    off_ctr, on_ctr, off_ring, on_ring = all_trace.unbind(-1)
+    off_all = off_ctr + off_ring
+    on_all = on_ctr + on_ring
+    total_all = off_all + on_all
+    ctr_all = off_ctr + on_ctr
+    ring_all = off_ring + on_ring
+
+    # 1. Global ON/OFF polarity balance in [-1, 1] (rate-invariant press vs release).
+    balance = (on_all - off_all) / (total_all + eps)
+    # 2. Center-vs-ring polarity contrast (radial indentation vs release).
+    ctr_balance = (on_ctr - off_ctr) / (ctr_all + eps)
+    ring_balance = (on_ring - off_ring) / (ring_all + eps)
+    radial_polarity = ctr_balance - ring_balance
+    # 3. Spatial concentration in [-1, 1] (center vs periphery activity).
+    spatial_conc = (ctr_all - ring_all) / (total_all + eps)
+    # 4. Log total activity (smooth contact intensity, 0 on silence).
+    log_activity = total_all.log1p()
+
+    features = torch.stack((balance, radial_polarity, spatial_conc, log_activity), dim=-1)
+    return features.flatten(2), trace  # [B, T, 16], [B, 4, 4]
+
+
 class GelNeuroUnifiedSNN(nn.Module):
-    """Four Conv/IAF cores, 16 monitored outputs, 4 host traces -> 64 features.
+    """Four Conv/IAF cores, 16 monitored outputs, 4 host traces -> 64 or 80 features.
 
     Input is raw nonnegative event counts in B,T,2,32,32; native DVS pooling
     is 4x4 sum pooling. No log operation or GRU is part of the chip backbone.
     alpha<1 is training-only continuation; deployment/inference uses alpha=1.
-    State is (four membrane tensors, host trace tensor).
+    When include_polarity_traces=True, appends 16 host-side 4-scale polarity &
+    spatial-concentration features (same taus: 50, 150, 500, 1500 ms) so the
+    high-dimensional encoding preserves both tangential slip and normal
+    press/release dynamics.
+    State is (four membrane tensors, host SNN trace tensor[, host polarity trace tensor]).
     """
-    def __init__(self, bin_us=50_000):
+    def __init__(self, bin_us=50_000, *, include_polarity_traces=False):
         super().__init__()
         self.bin_us = bin_us
+        self.include_polarity_traces = bool(include_polarity_traces)
+        self.feature_dim = 80 if self.include_polarity_traces else 64
         self.input_gain = .25
         self.rate_scale = 50_000. / bin_us
         self.convolutions = nn.ModuleList([
@@ -113,20 +159,35 @@ class GelNeuroUnifiedSNN(nn.Module):
         ])
         for layer in self.convolutions:
             nn.init.kaiming_normal_(layer.weight, nonlinearity="relu")
-        self.head = nn.Linear(64, 8)
+        self.head = nn.Linear(self.feature_dim, 8)
+        self.pressure_head = nn.Linear(self.feature_dim, 3) if self.include_polarity_traces else None
         self.pressure_task_count = 0
         taus = torch.tensor([50.,150.,500.,1500.])
         self.register_buffer("decay", (-float(bin_us)/1000./taus).exp().reshape(1,4,1))
         self.last_activity = None
 
     @classmethod
-    def from_checkpoint(cls, checkpoint, bin_us=None):
+    def from_checkpoint(cls, checkpoint, bin_us=None, *, include_polarity_traces=None):
         """Load a training dt or an explicit replay dt without overwriting its decay."""
         dt=bin_us or checkpoint.get("native_feature_step_us",checkpoint["bin_us"])
         if dt<=0:
             raise ValueError("bin_us must be positive")
-        model=cls(dt)
-        model.load_state_dict(checkpoint["model"])
+        ckpt_polarity = bool(checkpoint.get("include_polarity_traces", False))
+        use_polarity = ckpt_polarity if include_polarity_traces is None else bool(include_polarity_traces)
+        model=cls(dt, include_polarity_traces=use_polarity)
+        state_dict = dict(checkpoint["model"])
+        if use_polarity and not ckpt_polarity:
+            # Upgrading a 64-dim SNN checkpoint into an 80-dim SNN+polarity encoder:
+            # load all 4 SNN conv layers and copy existing 64-dim head weights into [:64].
+            conv_state = {k: v for k, v in state_dict.items() if k.startswith("convolutions.")}
+            model.load_state_dict(conv_state, strict=False)
+            if "head.weight" in state_dict and state_dict["head.weight"].shape == (8, 64):
+                with torch.no_grad():
+                    model.head.weight.zero_()
+                    model.head.weight[:, :64].copy_(state_dict["head.weight"])
+                    model.head.bias.copy_(state_dict["head.bias"])
+        else:
+            model.load_state_dict(state_dict, strict=True)
         if checkpoint.get("kind") == "unified-iaf-pressure":
             model.pressure_task_count = len(checkpoint["classes"])
         model.input_gain=checkpoint.get("input_gain",.25)
@@ -150,18 +211,37 @@ class GelNeuroUnifiedSNN(nn.Module):
         trace = spikes.new_zeros(batch,4,16) if state is None else state[1]
         features, trace = trace_readout(spikes*self.rate_scale,trace,self.decay)
         self.last_activity = torch.stack(rates)
+        if self.include_polarity_traces:
+            pol_state = spikes.new_zeros(batch, 4, 4) if state is None else state[2]
+            pol_features, pol_state = polarity_trace_readout(
+                counts, pol_state, self.decay, self.rate_scale,
+            )
+            features = torch.cat((features, pol_features), dim=-1)
+            return features, (tuple(membranes), trace, pol_state)
         return features,(tuple(membranes),trace)
+
+    def predict_all(self, counts, state=None, alpha=1.):
+        """Return (tangent_task, slide_direction, pressure_task, features, state)."""
+        z, state = self.encode(counts, state, alpha)
+        logits = self.head(z)
+        pressure = self.pressure_head(z) if self.pressure_head is not None else logits[..., :3]
+        return logits[..., :4], logits[..., 4:], pressure, z, state
 
     def forward(self, counts, state=None, alpha=1.):
         z, state = self.encode(counts,state,alpha)
-        logits = self.head(z)
         if self.pressure_task_count:
+            if self.pressure_head is not None:
+                return self.pressure_head(z), z.new_empty(z.shape[:-1] + (0,)), state
+            logits = self.head(z)
             return logits[..., :self.pressure_task_count], logits[..., :0], state
+        logits = self.head(z)
         return logits[...,:4],logits[...,4:],state
 
     def quantized_copy(self):
         """Joint 8-bit weights/16-bit thresholds; no additional quantization training."""
-        result = GelNeuroUnifiedSNN(self.bin_us).to(next(self.parameters()).device)
+        result = GelNeuroUnifiedSNN(
+            self.bin_us, include_polarity_traces=self.include_polarity_traces,
+        ).to(next(self.parameters()).device)
         result.load_state_dict(self.state_dict())
         result.pressure_task_count = self.pressure_task_count
         result.input_gain = 1.
@@ -193,7 +273,10 @@ class GelNeuroUnifiedSNN(nn.Module):
             row["kernel_entries"]<=budgets[c][0]*1024 and
             row["neuron_entries"]<=budgets[c][1]*1024
             for row,c in zip(layers,p))),None)
+        host_params = sum(p.numel() for p in self.head.parameters())
+        if self.pressure_head is not None:
+            host_params += sum(p.numel() for p in self.pressure_head.parameters())
         return dict(layers=layers,candidate_cores=cores,chip_parameters=sum(p.numel() for p in self.convolutions.parameters()),
-                    host_parameters=sum(p.numel() for p in self.head.parameters()),
-                    dvs_pool=[4,4],output_features=16,
+                    host_parameters=host_params,
+                    dvs_pool=[4,4],output_features=16,host_feature_dim=self.feature_dim,
                     scope="Static budgets; SDK mapping and asynchronous hardware replay require separate checks.")

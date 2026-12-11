@@ -1,6 +1,6 @@
 # NeuroFusion 开发总览与跨设备接续文档
 
-> 更新日期：2026-12-09 | 当前分支：`debug_balloon`
+> 更新日期：2026-12-11 | 当前分支：`debug_balloon`
 > 本文档用于记录 NeuroFusion 当前阶段的**整体开发思路、已完成模块、关键工程取舍与踩坑复盘、实测验证基线以及下一步接续路线**，确保更换电脑或新开 Agent 会话时可以直接无缝衔接。
 
 ---
@@ -135,3 +135,58 @@ bash scripts/isaacsim.sh --dual-tactile-demo --headless --output-dir outputs/isa
    - 拓展具体精细操作任务（如动态载体上的易碎物体轻柔抓放、或持续动态跟随下的表面工具作业）。
 3. **阶段三：接入学习型策略与 Sim-to-Real**
    - 利用 `GraspDetector` 协议替换为学习版点云抓取模型，或用多视角+双触觉 HDF5 数据集训练 `neurofusion` 视觉-触觉融合策略（如 SNN / Diffusion Policy），最终迁移至真实 Franka + RH-P12-RN + RealSense + Speck/GelSight 硬件平台。
+---
+
+## 7. 2026-12-11 开发进展：80 维统一多尺度事件编码器改造（切向 + 法向统一）
+
+### 7.1 改造动机与结构瓶颈定位
+此前 GelNeuro（Speck2f）侧存在两套割裂编码路径：
+1. **切向主线**（`GelNeuroUnifiedSNN`，64 维）：4 层 Speck 形态 IAF 脉冲卷积 + 四尺度指数迹（50/150/500/1500 ms），在 11 月滑移/方向数据上留出 Macro F1 达 `0.8939 / 0.9193`；但微调法向按压/松开仅 `0.6950`（拇指）/ `0.5998`（气球），且覆盖了切向分类头。
+2. **法向支线**（`GelNeuroPressureReadout`）：外挂多窗 ON/OFF 极性计数，拇指同批 F1 `0.9163`，但跨对象（拇指→气球）仅 `0.5248`，且未合入策略高维编码。
+
+根因在于：4 层 IAF 阈值截断在软体稀疏事件下易丢失微弱法向信号，且混合 ON/OFF 稀释了全局极性占比；同时高事件率（硬拇指）与低事件率（软气球）之间存在显著事件率域差。
+
+### 7.2 编码器架构升级与接口变更
+- **`src/neurofusion/models/gelneuro_unified_snn.py`**：
+  - 保留 4 层 Speck2f 脉冲卷积与 64 维四尺度 SNN 迹完全不变（Speck2f 9 核预算、8-bit 量化与原滑移权重特征均 **`0.00e+00` 无损保留**）。
+  - 新增严格因果的 `polarity_trace_readout()`（同源四尺度 `50/150/500/1500 ms`），在每个尺度提取 4 维物理/尺度不变特征（全局 ON/OFF 极性平衡、中心-外环极性对比、空间集中度、对数活动度），共 **+16 维**，拼接为 **80 维连续高维编码**（`include_polarity_traces=True`）。
+  - 切向头（`head`，8 维）与法向头（`pressure_head`，3 维）解耦为独立辅助监督头，新增 `predict_all()` 接口，并支持从旧 64 维检查点无损升级加载。
+- **`src/neurofusion/models/snn_adapter.py` / `policy.py` / `candidates.py`**：
+  - `SNNPacketEncoder` 自动暴露 `output_dim`（64 或 80），并剥离全部辅助分类头（`nn.Identity()`），确保下游 `ContactFusion` / 注意力层直接读取 80 维连续编码而非分类 logits。
+  - `NeuroFusionPolicy` 解除 `event_dim == 64` 硬编码，`CandidateConfig` 新增 `event_include_polarity_traces` 可选字段。
+- **导出权重**：`outputs/gelneuro-unified-80d-20261211/all-data.pt`（原生 `1 ms` 步长，冻结滑移 SNN 骨干 + Binomial Event Dropout 增强训练法向辅助头）。
+
+### 7.3 实测验证结果（2026-12-11）
+- **切向无损验证**：升级后前 64 维特征与原滑移/方向 logits 最大误差 **`0.00e+00`**。
+- **法向同批 CV 与跨对象零样本迁移（Macro F1）**：
+  - 12/02 拇指 3 折 CV：`0.6950`（原 SNN 微调）→ **`0.9018`**（80 维 + Event Dropout）；
+  - 11/20 气球 3 折 CV：`0.5998`（原 SNN 微调）→ **`0.7101`**（80 维）；
+  - **拇指 → 气球零样本迁移**：`0.5101`（原 SNN）/ `0.5248`（独立极性读出）→ **`0.6067`**（活跃窗 press F1 `0.7615`）；
+  - **气球 → 拇指零样本迁移**：`0.3531`（原 SNN）→ **`0.5789`**（活跃窗 `0.6453`）。
+- **单元测试**：`tests/test_gelneuro_unified_snn.py` 等 5 个测试集共 **22/22 PASS**（含 80 维流式因果性、静默归零、无损升级、8-bit 量化与 `SNNPacketEncoder` 剥离分类头验证）。
+### 7.4 Isaac Sim 5.1 仿真接入与双场景实测验证（2026-12-11）
+- **单指压痕仿真（`scripts/isaacsim_dual_tactile.py`）**：
+  - 接入流式 80 维 `SNNPacketEncoder`（`bin_us=1000`，按 `10 ms` 因果窗在线推进，输出记录于 `result.json` 的 `snn_80d_phase_stats`）及 GelSight Sparsh 接口检查。
+  - 无头验收命令：`bash scripts/isaacsim.sh --dual-tactile-demo --headless --output-dir outputs/isaacsim/dual-tactile-80d`
+  - 实测通过（`DUAL_TACTILE_PASS`）：双侧 FEM 压痕 `2.31 mm`，251 个 10 ms 窗口全程数值有限；80 维编码范数在 `idle → press/hold/release` 从 `3.29` 跃升至 `13.53–20.58`。
+  - **关键发现（Sim-to-Real 极性标定）**：当前仿真内腔 LED 光照下按压为 OFF 主导（`bal50ms_mean = -0.315`）、松开为 ON 主导（`+0.091`），与真机按压 ON 主导反相；后续仿真闭环训练或直接零样本迁移时需做极性翻转或内腔光照对齐。另外 `.venv/isaacsim-5.1` 缺少 `rich` 导致 `third_party/sparsh` 导入未启用，补装 `rich` 即可开启 Sparsh。
+- **11-DoF 动态抓鱼仿真（`scripts/isaacsim_anygrasp_fish.py`）**：
+  - 默认开启 `--tactile-encoder`（可用 `--no-tactile-encoder` 关闭，支持 `--snn-checkpoint` 指定权重）：保留 60 Hz 刚体接触稳定抓捕物理，隐藏静态不透明凝胶渲染层并将双指内视相机裁剪面设为 `[24.35, 65] mm` 接触窗，实时驱动 `DVSEventSimulator` 与 80 维 `SNNPacketEncoder` 在线流式编码。
+  - 无头验收命令：`bash scripts/isaacsim.sh --anygrasp-demo --headless --mode catch --seconds 15 --seed 42 --output-dir outputs/isaacsim/anygrasp-tactile-80d`
+  - 实测通过（`ANYGRASP_FISH_PASS`）：3.6 s 完成动态追踪、抓起至 `19.73 cm` 并投框（1/1 成功）；80 维编码器在线流式处理 `1,300,169` 条事件，各阶段事件数与编码范数呈现清晰物理响应——`close_gripper`（53.3 万事件，范数 45.93）与 `lift`（55.1 万事件，43.60）显著爆发，`move_to_bin` 稳态持握时迅速回落（1.09 万事件，30.85），`release` 放鱼再次抬升（6.15 万事件，40.63），`ready` 空载归静（92 事件）。
+### 7.5 独立仿真触觉数据集与仿真域 80 维编码器验证（2026-12-11）
+> **严格隔离约定**：原有真机数据集（`data/raw/tactile/`）与真机归档权重（`artifacts/checkpoints/gelneuro-snn-20261111/`、`outputs/gelneuro-unified-80d-20261211/`）均完整保留、不做改动；以下为完全独立的仿真域数据集与仿真域模型。
+
+- **固定 FEM 评测与三联画录像脚本**：`scripts/isaacsim_tactile_encoder_eval.py`
+  - 固定刚体凸台 + GPU FEM 软体凝胶平移/压入/松开（实测压痕 `1.12–1.46 mm`，`dvs_threshold=0.15`，阻尼 `0.28`），导出外部接触+凝胶内视+`128×128` 事件流三联画 `tactile_stimulus.mp4`、`tactile_summary.png` 及 `<i8` 原始事件 `events.bin`。
+  - 证实纯真机权重零样本测仿真时法向可分但切向四方向因点阵/视场域差塌缩，验证了建立仿真域编码器的必要性。
+- **独立仿真数据集**：`data/sim/tactile_fem_20261211/`（由 `scripts/isaacsim_collect_tactile_sim_data.py` 采集）
+  - 共 **18 组独立试次**（12 组训练 + 6 组严格留出测试），随机化压深（`0.61–1.94 mm`）、速度（`0.75–1.40×`）、偏心（`±1.8 mm`）、滑移行程与 DVS 阈值（`0.13–0.17`），涵盖 `quiet / press / release / slide(up/down/left/right) / rotate`。
+- **仿真域 80 维统一编码器**：`outputs/gelneuro-sim-80d-20261211/sim-80d.pt`（由 `scripts/train_gelneuro_sim_80d.py` 训练，架构与真机版 `GelNeuroUnifiedSNN(include_polarity_traces=True)` 100% 同构，Speck2f 核映射 `(0, 1, 3, 2)` 通过）
+  - **6 组未见留出试次实测指标**：
+    - 切向三分类（`quiet / slide / rotate`）：FP32 Macro F1 **`0.9614`**（Acc `97.04%`）｜**INT8 Speck2f 量化 `0.9666`**（Acc `97.46%`）；
+    - 四方向滑动（`up / down / left / right`）：FP32 Macro F1 **`0.9450`**（Acc `94.48%`）｜**INT8 Speck2f 量化 `0.9411`**（Acc `94.09%`）；
+    - 法向三分类（`quiet / press / release`）：FP32 Macro F1 `0.6635`（`press` 误判为 `release` 为 `0/124`，残余误差主要来自压入前段未接触空窗）。
+  - **全新未见 FEM 实时录像评测**（`outputs/isaacsim/tactile-sim-80d-eval/tactile_stimulus.mp4`）：
+    - `quiet` **40/40（100%）**、`release` **50/50（100%）**、`press` 触胶段即时切换为 `press`；
+    - 四方向滑动 `slide_pos_x → right (44/44)`、`slide_neg_x → left (44/44)`、`slide_pos_y → up (44/44)`、`slide_neg_y → down (44/44)`，**176/176 全程 100% 精准识别**。

@@ -49,10 +49,11 @@ class NeuroFusionPolicy(nn.Module):
         self.rgb = ImageBackbone(candidate.rgb_encoder, fusion.context_dim, **kwargs)
         self.tactile = ImageBackbone(candidate.tactile_encoder, fusion.frame_dim, **kwargs)
         if candidate.event_encoder == 'snn':
-            if fusion.event_dim != 64:
-                raise ValueError('Trained SNN provides 64 features')
             self.events = SNNPacketEncoder(candidate.event_checkpoint, bin_us=candidate.event_bin_us,
-                frozen=candidate.frozen_event_encoder, load_checkpoint=load_event_checkpoint)
+                frozen=candidate.frozen_event_encoder, load_checkpoint=load_event_checkpoint,
+                include_polarity_traces=candidate.event_include_polarity_traces)
+            if fusion.event_dim != self.events.output_dim:
+                raise ValueError(f'Trained SNN provides {self.events.output_dim} features')
         else:
             self.events = PacketEncoder(fusion.event_dim)
         self.fusion = ContactFusion(fusion)

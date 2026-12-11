@@ -27,7 +27,8 @@ def count_bins(packets, start_us, end_us, bin_us, device):
 
 
 class SNNPacketEncoder(nn.Module):
-    def __init__(self, checkpoint=None, *, bin_us=1000, frozen=True, load_checkpoint=True):
+    def __init__(self, checkpoint=None, *, bin_us=1000, frozen=True, load_checkpoint=True,
+                 include_polarity_traces=None):
         super().__init__()
         self.frozen, self.bin_us = frozen, bin_us
         if load_checkpoint:
@@ -38,11 +39,19 @@ class SNNPacketEncoder(nn.Module):
             native=saved.get('native_feature_step_us',saved['bin_us'])
             if bin_us != native:
                 raise ValueError(f'Checkpoint requires {native} us feature steps; explicit retraining/calibration needed')
-            self.encoder=GelNeuroUnifiedSNN.from_checkpoint(saved,bin_us)
+            self.encoder=GelNeuroUnifiedSNN.from_checkpoint(
+                saved, bin_us, include_polarity_traces=include_polarity_traces,
+            )
         else:
-            self.encoder=GelNeuroUnifiedSNN(bin_us)
-        # The recognition head is not part of the contact-memory pathway.
+            self.encoder=GelNeuroUnifiedSNN(
+                bin_us, include_polarity_traces=bool(include_polarity_traces),
+            )
+        self.output_dim = self.encoder.feature_dim
+        # Auxiliary classification heads are NOT part of the contact-memory pathway;
+        # downstream Attention / Fast GRU directly reads the 64-dim or 80-dim encoding.
         self.encoder.head=nn.Identity()
+        if self.encoder.pressure_head is not None:
+            self.encoder.pressure_head=nn.Identity()
         self.register_buffer('input_gain',torch.tensor(float(self.encoder.input_gain)))
         self.encoder.requires_grad_(not frozen)
         self.train(self.training)

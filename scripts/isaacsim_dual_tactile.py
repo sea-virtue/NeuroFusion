@@ -635,6 +635,82 @@ def run(app, args, assets_root):
     if not (torch.isfinite(voxels).all() and torch.isfinite(readout_logits).all()):
         raise RuntimeError("Downstream NeuroFusion event encoder/readout produced non-finite output")
 
+    # Verify streaming 80-dim unified SNNPacketEncoder (1 ms native step, 10 ms causal windows).
+    from neurofusion.models.snn_adapter import SNNPacketEncoder
+    from neurofusion.models.gelneuro_unified_snn import GelNeuroUnifiedSNN
+    repo_root = Path(__file__).resolve().parents[1]
+    default_80d = repo_root / "outputs" / "gelneuro-unified-80d-20261211" / "all-data.pt"
+    fallback_64d = repo_root / "artifacts" / "checkpoints" / "gelneuro-snn-20261111" / "final" / "all-data.pt"
+    snn_ckpt = args.snn_checkpoint or (default_80d if default_80d.is_file() else fallback_64d)
+    snn_adapter = SNNPacketEncoder(
+        str(snn_ckpt), bin_us=1000, frozen=True, include_polarity_traces=True,
+    ).eval()
+    if snn_adapter.output_dim != 80:
+        raise RuntimeError(f"Expected 80-dim unified encoder, got {snn_adapter.output_dim}")
+
+    win_us = 10_000
+    n_wins = max(1, (total_us + win_us - 1) // win_us)
+    snn_state = None
+    snn_feats = []
+    ev_ts = events_all[:, 2] if len(events_all) else np.empty((0,), dtype=np.int64)
+    with torch.inference_mode():
+        for wi in range(n_wins):
+            w0, w1 = wi * win_us, (wi + 1) * win_us
+            lo = int(np.searchsorted(ev_ts, w0, side="left"))
+            hi = int(np.searchsorted(ev_ts, w1, side="left"))
+            pkt = events_all[lo:hi]
+            feat, snn_state = snn_adapter([pkt], w0, w1, snn_state)
+            snn_feats.append(feat[0].cpu().numpy())
+    snn_feats_arr = np.stack(snn_feats, axis=0)  # [n_wins, 80]
+    if not np.isfinite(snn_feats_arr).all():
+        raise RuntimeError("80-dim SNNPacketEncoder produced non-finite features")
+
+    def phase_snn_stats(phase_name):
+        s_ms, e_ms = phase_bounds_ms[phase_name]
+        i0 = max(0, int(s_ms // 10.0))
+        i1 = min(len(snn_feats_arr), max(i0 + 1, int(e_ms // 10.0)))
+        seg = snn_feats_arr[i0:i1]
+        return {
+            "norm80_mean": round(float(np.linalg.norm(seg, axis=-1).mean()), 4),
+            "norm80_max": round(float(np.linalg.norm(seg, axis=-1).max()), 4),
+            "snn64_max": round(float(np.linalg.norm(seg[:, :64], axis=-1).max()), 4),
+            "pol16_max": round(float(np.linalg.norm(seg[:, 64:], axis=-1).max()), 4),
+            "bal50ms_mean": round(float(seg[:, 64].mean()), 4),
+        }
+
+    snn_phase_stats = {p: phase_snn_stats(p) for p in ("idle", "press", "hold", "release")}
+
+    # Verify GelSight Mini Sparsh encoder if pretrained weights and torchvision are available.
+    sparsh_info = {"loaded": False}
+    sparsh_weights = repo_root / "checkpoints" / "encoders" / "dino_vitsmall.safetensors"
+    if sparsh_weights.is_file():
+        try:
+            from neurofusion.models.encoders import ImageBackbone, prepare_sparsh
+            gs_enc = ImageBackbone(
+                "sparsh_dino_small", output_dim=128, pretrained=True, frozen=True,
+                checkpoint=sparsh_weights,
+            ).eval()
+            u_u8 = np.clip(gs_rgb_unloaded, 0, 255).astype(np.uint8)
+            p_u8 = np.clip(gs_rgb_pressed, 0, 255).astype(np.uint8)
+            r_u8 = np.clip(gs_rgb_recovered, 0, 255).astype(np.uint8)
+            x_u = prepare_sparsh(u_u8, u_u8, u_u8).unsqueeze(0)
+            x_p = prepare_sparsh(p_u8, u_u8, u_u8).unsqueeze(0)
+            x_r = prepare_sparsh(r_u8, u_u8, u_u8).unsqueeze(0)
+            with torch.inference_mode():
+                f_u = gs_enc(x_u)
+                f_p = gs_enc(x_p)
+                f_r = gs_enc(x_r)
+            if not (torch.isfinite(f_u).all() and torch.isfinite(f_p).all() and torch.isfinite(f_r).all()):
+                raise RuntimeError("Sparsh encoder produced non-finite features")
+            sparsh_info = {
+                "loaded": True,
+                "feature_dim": int(f_p.shape[-1]),
+                "pressed_vs_unloaded_l2": round(float(torch.linalg.norm(f_p - f_u).item()), 4),
+                "recovered_vs_unloaded_l2": round(float(torch.linalg.norm(f_r - f_u).item()), 4),
+            }
+        except Exception as exc:
+            sparsh_info = {"loaded": False, "error": str(exc)}
+
     # Compute GelSight Mini depth & RGB metrics.
     valid_u = np.isfinite(gs_depth_unloaded) & (gs_depth_unloaded > 0.024) & (gs_depth_unloaded < 0.032)
     valid_p = np.isfinite(gs_depth_pressed) & (gs_depth_pressed > 0.024) & (gs_depth_pressed < 0.032)
@@ -688,6 +764,11 @@ def run(app, args, assets_root):
         "speck_release_off": rel_off,
         "voxelize_shape": list(voxels.shape),
         "pressure_readout_bins": int(len(counts_10ms)),
+        "snn_80d_checkpoint": str(snn_ckpt),
+        "snn_80d_feature_dim": int(snn_adapter.output_dim),
+        "snn_80d_windows": int(n_wins),
+        "snn_80d_phase_stats": snn_phase_stats,
+        "gelsight_sparsh": sparsh_info,
     }
 
     if args.output_dir:
@@ -711,6 +792,13 @@ def run(app, args, assets_root):
     if press_n < 100 or rel_n < 100:
         raise RuntimeError(f"Speck DVS did not fire sufficient press/release events: press={press_n}, release={rel_n}")
 
+    print(
+        f"ENCODERS_OK snn80d(press_norm={snn_phase_stats['press']['norm80_max']:.2f}, "
+        f"press_bal={snn_phase_stats['press']['bal50ms_mean']:+.3f}, "
+        f"rel_bal={snn_phase_stats['release']['bal50ms_mean']:+.3f}) "
+        f"sparsh={sparsh_info}",
+        flush=True,
+    )
     print("DUAL_TACTILE_PASS", flush=True)
 
 
@@ -720,6 +808,7 @@ def main():
     parser.add_argument("--indent-mm", type=float, default=1.2, help="Target indentation per finger (mm).")
     parser.add_argument("--dvs-threshold", type=float, default=0.09, help="Log-intensity contrast threshold.")
     parser.add_argument("--output-dir", type=Path, help="Save tactile images, DVS plots, and JSON report.")
+    parser.add_argument("--snn-checkpoint", type=Path, default=None, help="Optional 80-dim unified SNN checkpoint.")
     args = parser.parse_args()
     if args.output_dir:
         args.output_dir = args.output_dir.resolve()
