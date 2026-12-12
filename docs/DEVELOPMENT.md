@@ -190,3 +190,73 @@ bash scripts/isaacsim.sh --dual-tactile-demo --headless --output-dir outputs/isa
   - **全新未见 FEM 实时录像评测**（`outputs/isaacsim/tactile-sim-80d-eval/tactile_stimulus.mp4`）：
     - `quiet` **40/40（100%）**、`release` **50/50（100%）**、`press` 触胶段即时切换为 `press`；
     - 四方向滑动 `slide_pos_x → right (44/44)`、`slide_neg_x → left (44/44)`、`slide_pos_y → up (44/44)`、`slide_neg_y → down (44/44)`，**176/176 全程 100% 精准识别**。
+### 7.6 开题报告完整具身框架落地：异步慢-快分层记忆与事件门控双动作头（2026-12-11）
+严格按照开题报告第 4 章公式 (4-1)–(4-8)、第 5 章分阶段训练流程与表 5.1 消融矩阵，完成整个 NeuroFusion 异步视触融合具身策略主框架的代码实现：
+
+- **异步慢-快分层接触记忆**（`src/neurofusion/models/hierarchical_memory.py`）：
+  - `CausalObservation`（式 4-1）：严格校验证据可用时刻 $r_{i,j} \le t$，显式计算观测时效 $\Delta_{i,j}$；
+  - `SlowContactMemory`（10–30 Hz，式 4-3 / 4-4）：$N_s=4, d_s=64$ 记忆槽 + 模态可学习时效惩罚多头注意力（$-\text{softplus}(\beta_i)\log(1+\Delta_j/\tau_0)$）+ 缺测掩码 $B_{m,j}$ + 任务阶段/质量门控残差写回，发布低维跨指共有接触参考 $b_m \in \mathbb{R}^{16}$、置信度 $q_b$ 与采集时刻 $s_b$；
+  - `FastContactMemory`（60–200 Hz，式 4-5 / 4-6）：零图像编码、纯低维连续时间指数衰减 $h_k^- = \exp(-\lambda \odot \delta_k) \odot h_{k-1}$ + 时间感知 GRU，接入 80 维事件编码 $z(t_k)$、事件时效 $\phi(\Delta_e)$、本体状态 $p_k$、已执行动作 $a_{k-1}^{\text{exec}}$、任务阶段 $g_k$ 及按 $
+ho_k$ 衰减的慢参考，内置表 5.1 全部消融开关（`use_obs_age` / `use_executed_action` / `use_slow_reference`）。
+- **串行双动作头与事件门控残差修正**（`src/neurofusion/models/dual_action_head.py`）：
+  - `SlowTaskHead`（$\pi_s$）：输出未来 $H=16$ 步 8 槽位基准动作段（支持 `chunk_mlp` / `act` / `diffusion_unet` / `diffusion_transformer`），支持快层任意时刻线性插值采样 $a_k^{	ext{base}}$；
+  - `FastResidualHead`（$\pi_f$）：轻量级低维残差头（支持 200 Hz+ 高频推理）；
+  - `EventHysteresisGate`（式 4-7）：双向迟滞平滑软门控 $\alpha_k = \beta \alpha_{k-1} + (1-\beta)\sigma(\kappa(s_k - s_{\text{th}}))$，支持 `event_hysteresis` / `always_on` / `always_off` 消融；
+  - 阶段子空间映射矩阵 $B$（`stage1_gripper_only` / `stage2_pose_and_gripper` / `pose_only`）与安全投影 $\Pi_{\mathcal{U}}$（盒约束、步间变化率限幅与 6 号预留零位强制保零，式 4-8）。
+- **统一具身策略与分阶段解耦训练器**：
+  - `src/neurofusion/models/hierarchical_policy.py`（`HierarchicalNeuroFusionPolicy`、`HierarchicalConfig`、`HierarchicalState`、`LatencyTracker`），默认配置见 `configs/hierarchical-neurofusion.toml`；
+  - `src/neurofusion/training/hierarchical_trainer.py`（`AsyncEpisode`、`StagedHierarchicalTrainer`）：实现阶段一（慢记忆+慢任务头）与阶段二（冻结慢支路、异步交错因果回放训练快记忆+快残差头+事件门控+无扰动零残差正则）。
+- **回归测试与时延验证**：`tests/test_hierarchical_framework.py`（5 项核心测试覆盖因果校验、时效降权、遮挡丢帧、双向门控切换、子空间投影/安全限幅、表 5.1 消融、分阶段收敛与 80 维 `SNNPacketEncoder` 集成及 200 Hz 快层时延验收），与原有 22 项测试合并共 **27/27 PASS**。
+### 7.7 纯视觉慢速 Diffusion 双动作头动态追踪对比验证（2026-12-11）
+为了解耦验证慢速视觉策略的动态目标追踪能力，在严格屏蔽两个触觉模块（GelSight 与 GelNeuro 均设 `valid=0`，事件门控 `gate_mode="always_off"`，快速残差头不激活）的前提下，基于 `HierarchicalNeuroFusionPolicy` 慢支路分别训练并闭环评测了 **`diffusion_unet`**（1D 卷积 U-Net 去噪头）与 **`diffusion_transformer`**（时间自回归 Transformer 去噪头）两种 Diffusion 动作头：
+
+- **纯视觉编码器与策略封装**：
+  - 新增 `src/neurofusion/models/visual_encoders.py`（`DualRGBSpatialEncoder`）：双路 `96×128` RealSense RGB（固定第三视角 + 腕部手内视角）经 GroupNorm Conv + 2D `SpatialSoftmax` 输出 `128` 维空间坐标特征 `rgb_feat`，输入 `SlowContactMemory`（4 帧因果历史 `seq_len=4`）后驱动 `SlowTaskHead` 预测未来 $H=16$ 步（`~1.07 s` @ 15 Hz）8 槽位动作块 `[x, y, z, cos(2*yaw), sin(2*yaw), 0, 0, gripper_q]`。
+  - 恢复项目既有的 `third_party/diffusion_policy` 与 `third_party/act` 依赖（保留 gitignore 状态）。
+- **独立仿真追踪数据集**：`data/sim/tracking_demos_20261211/`（由 `scripts/isaacsim_collect_tracking_demos.py` 采集）
+  - 共 **24 条独立随机轨迹**（20 训练 + 4 验证，每条 10 s @ 15 Hz = 3,000 训练帧 / 600 验证帧），专家追踪中位 XY 误差 `9.1–22.6 mm`；真机数据与权重完全未动。
+- **训练与闭环仿真对比**（RTX 4090，80 epochs，训练脚本 `scripts/train_slow_diffusion_tracking.py`，闭环评测脚本 `scripts/isaacsim_eval_slow_diffusion.py`，输出权重 `outputs/slow-diffusion-tracking-20261211/`）：
+  - **推理全程零真值、零 AnyGrasp 检测器、零触觉输入**，仅依赖实时双目 RealSense RGB 与 16 维机械臂本体状态，在未见随机轨迹 `seed=101` 上闭环运行 15 s（DDIM 10 步去噪 @ 15 Hz）：
+    - `diffusion_unet`（4.30M 参数，训练 `111.3 s`）：离线验证首步 XY `8.0 mm` / 16 步块均 `15.3 mm` / 偏航 `15.5°`；**在线闭环中位 XY 误差 `51.0 mm`**（P90 `107.0 mm`，均值 `58.0 mm`），DDIM 推理中位耗时 **`29.1 ms`**（P95 `40.0 ms`）。
+    - `diffusion_transformer`（5.09M 参数，训练 `107.6 s`）：离线验证首步 XY `4.2 mm` / 16 步块均 `11.7 mm` / 偏航 `20.4°`；**在线闭环中位 XY 误差 `39.4 mm`**（P90 `77.4 mm`，均值 `45.1 mm`，稳态段多次收敛至 `2.9–15.2 mm`），DDIM 推理中位耗时 **`19.4 ms`**（P95 `31.3 ms`）。
+  - **结论**：两种纯视觉 Diffusion 动作头均可实现无真值连续动态追踪且在 15 Hz（`66.7 ms`）预算内实时运行；`diffusion_transformer` 在在线闭环精度（`-22.7%` 误差）与推理速度（`-33.5%` 耗时）上均显著优于 `diffusion_unet`，是后续引入抓取下探阶段与视触融合快层的优选慢速基座。
+### 7.8 `--anygrasp-demo` 改造：最大张开夹爪近鱼体高度追踪与旧样本清理（2026-12-11）
+针对此前高位悬停追踪（`pregrasp_offset_z=50 mm`）导致的抓取下探过深易撞车、以及示教数据混入大幅度垂直下探/腕部甩腕突变问题，对追踪与抓取基线做了以下重构：
+
+- **清理旧追踪样本**：删除 `data/sim/tracking_demos_20261211/`（真机触觉数据与仿真 FEM 触觉数据 `data/sim/tactile_fem_20261211/` 完整保留）。
+- **低空全开追踪策略**（`src/neurofusion/grasp/dynamic_planner.py`、`scripts/isaacsim_anygrasp_fish.py`）：
+  - 夹爪追踪态改为**最大张开**（`gripper_open_q=0.0`，内宽 `~78–80 mm`，约鱼体宽度 `2.5×`）；
+  - 默认 `pregrasp_offset_z` 由 `50 mm` 降至 **`6 mm`**（支持 `--pregrasp-offset-z` CLI 调节），`grasp_z_floor = z_ground + 0.044 m`，使双指贴近鱼体抓取高度水平伴随追踪，同时指尖底面始终高于 `33.5 mm` 托盘沿不撞车；
+  - 仅在初始远距趋近或 `panda_joint7` 触发 180° 对称甩腕回正（`is_unwinding`）时平滑临时微抬至 `clearance_offset_z=36 mm` 避让鱼体，对准后即时回落至鱼体高度；
+  - 同步将手内相机启用高度由 `0.055 m` 下调至 `0.036 m`，全开夹爪点云掩码宽度由 `0.022 m` 放宽至 `0.028 m`。
+- **验收结果**（`tests/test_anygrasp_pipeline.py` + `tests/test_hierarchical_framework.py` **12/12 PASS**）：
+  - `bash scripts/isaacsim.sh --anygrasp-demo --headless --mode track --seconds 15 --seed 42`：`ANYGRASP_FISH_PASS`，TCP 稳态贴近 `z=51–54 mm`，RGB-D 中位误差 **`9.4 mm`**、TCP 追踪中位误差 **`10.8 mm`**，15 s 全程鱼体高度维持 `2.8 cm`（零碰撞、零碰飞）；
+  - `bash scripts/isaacsim.sh --anygrasp-demo --headless --mode catch --seconds 15 --seed 42`：`ANYGRASP_FISH_PASS`，无大幅度下探直接闭合抓起并投框（`1/1` 成功，最高抬升 `20.43 cm`）。
+### 7.9 路线 A 落地：通用安全层 `WristSafetyLayer` + 甩腕过滤 + 抗本体捷径纯视觉 Diffusion 追踪（2026-12-11）
+将机械臂硬件安全约束与高层视觉策略彻底解耦，完成路线 A 的完整闭环验证：
+
+- **通用腕部与工作区安全层**（`src/neurofusion/sim/wrist_safety.py`，单元测试 `tests/test_wrist_safety.py` 2/2 PASS）：
+  - `WristSafetyLayer` 统一接管工作区限幅、托盘/鱼体高度底限（`pos_min_z`）、平行夹爪 180° 对称最近分支选择、`panda_joint7` 防缠绕自动微抬翻腕（`clearance_z_min=84 mm`）及回落降速限幅，可供任意仿真/实机具身策略或脚本 demo 复用。
+- **干净低空全开追踪数据集**：`data/sim/tracking_demos_routeA_20261211/`（40 条轨迹：34 训练 + 6 验证，共 6,000 帧 @ 15 Hz，包含初始下压锁定段，动作标签纯化为连续目标鱼位姿并写入 `valid_track` 掩码，训练期自动过滤 `2,026` 个含甩腕/短暂丢帧污染的窗口，保留 `2,462` 训练 / `496` 验证高纯度窗口）。
+- **关键诊断与抗因果混淆（Anti-Causal-Confusion）修复**：
+  - v1 对比实验发现：将低噪声 4 帧本体状态直接融入慢视觉记忆会诱发模仿学习经典的“本体捷径（Causal Confusion）”，离线误差看似低至 `5.1 mm`，但在线闭环误差退化至 `89.7–97.3 mm`；
+  - v2 修复：恢复 `SlowContactMemory` 纯双目 4 帧 RGB 驱动，保留 16 维完整机械臂本体状态（含 `q1..q7`、`p_tcp`、`cos2yaw/sin2yaw`、`v_tcp`、`q_grip`）送入动作头并施加训练期本体噪声（`σ=0.10`）与 `30%` 随机失活，强迫网络依靠双目视觉主动纠偏。
+- **未见轨迹闭环实测对比**（`seed=101`，15 s，零真值、零深度、零触觉，输出 `outputs/slow-diffusion-routeA-v2-20261211/`）：
+  - `diffusion_unet` + `WristSafetyLayer`（`z_floor=72 mm`，仅略高于鱼顶 `60 mm`）：**在线闭环中位 XY 误差 `18.29 mm`**（P90 **`33.28 mm`**，均值 `19.93 mm`，较 7.7 节旧版 `50.99 mm` 降低 **`64.1%`**），15 s 全程鱼体高度维持 `2.8 cm`（零碰撞），安全层平稳触发 1 次 180° 换向，DDIM 中位耗时 `29.22 ms`。
+  - `diffusion_transformer` + `WristSafetyLayer`（`z_floor=72 mm`）：**在线闭环中位 XY 误差 `32.16 mm`**（P90 `80.42 mm`，均值 `37.89 mm`，较旧版 `39.42 mm` 降低 `18.4%`），鱼体高度 `2.8 cm`（零碰撞），安全层触发 1 次 180° 换向，DDIM 中位耗时 `19.38 ms`。
+  - `diffusion_unet` 极限贴鱼高度（`z_floor=44 mm`，实测 `tcp.z ≈ 52 mm`）：前 9 s 稳定锁在 `10.7–26.5 mm`（全程中位 `28.24 mm`），仅在 9.5 s 急转弯因 `yaw_err=56.6°` 超过 `24 mm` 夹爪物理裕度擦碰鱼体一次（`fish_max_z=4.89 cm`）。
+### 7.10 偏航损失改进消融实验（v3 / v4）与角速度前馈优化（2026-12-11）
+在完整保留 Route-A v2 模型（`outputs/slow-diffusion-routeA-v2-20261211/`）的基础上，系统验证了偏航加权损失、$x_0$ 余弦角度辅助监督、二阶空间矩视觉编码器及 IK 角速度前馈（`target_omega`）对在线闭环偏航精度的影响（同口径未见轨迹 `seed=101`，15 s，`z_floor=72 mm`）：
+
+- **代码升级**：
+  - `scripts/train_slow_diffusion_tracking.py`：新增分维度+近步加权去噪 MSE、SNR 加权 $x_0$ 直接余弦角度+单位圆约束损失、训练期零噪 `aux_pose_head` 视觉朝向辅助监督，并以 `xy16 + 0.5*yaw` 综合指标挑选 `best.pt`。
+  - `src/neurofusion/models/visual_encoders.py`：向后兼容地新增可选 `include_second_moments=True`（输出二阶中心矩 $4(v_{xx}-v_{yy})$ 与 $8v_{xy}$）。
+  - `scripts/isaacsim_eval_slow_diffusion.py`：补齐 IK 偏航角速度前馈 `target_omega = 0.65 * yaw_rate_ff` 及 `policy_pred_yaw_abs_median_deg` 诊断指标。
+- **全口径闭环对比（均全程零碰撞 `fish_max_z = 2.8 cm`）**：
+  - **v2 `diffusion_unet`（保留版）+ `target_omega`**：离线偏航 `15.8°` ｜ **在线 XY 中位 `20.12 mm`（P90 `34.23 mm`）｜在线偏航 `32.61°`**（无前馈时 `18.29 mm / 38.54°`，仅加角速度前馈即降偏航 `15.4%`）。
+  - **v3 `diffusion_transformer`（`outputs/slow-diffusion-routeA-v3-yaw-20261211/`）+ `target_omega`**：离线偏航 `17.0° → 12.3°` ｜ **在线 XY 中位 `32.16 → 27.67 mm`（P90 `80.42 → 56.22 mm`，-30.1%）｜在线偏航 `43.62° → 30.77°`（-29.5%）**，DDIM 中位耗时 `20.4 ms`。
+  - **v3 `diffusion_unet`**：离线偏航降至 `11.8°`，但过重的偏航权重（`3.5 + 0.6 + 0.25`）在 U-Net 中挤占了 XY 容量（闭环 XY 升至 `68.91 mm`，偏航 `38.96°`）。
+  - **v4 二阶空间矩 + `50%` 本体失活（`outputs/slow-diffusion-routeA-v4-moments-20261211/`）**：离线偏航创最低 `11.3°`，但过高比例本体失活（`50%`）削弱了闭环视觉-本体对齐（XY 退化至 `87.5–106.6 mm`）。
+- **核心结论**：
+  1. 改损失函数 + 补角速度前馈使 `diffusion_transformer` 闭环偏航下降 **`29.5%`**（`43.6° → 30.8°`）且 XY P90 下降 **`30.1%`**；
+  2. 拆分诊断证明底层 IK 滞后 `< 1°`（`tcp_yaw = 30.77°` vs `pred_yaw = 31.32°`），纯靠改损失函数已触及当前数据集 `~30°` 闭环偏航下界——根因是专家示教中腕部相机 `ih_rgb` 里 95%+ 帧鱼体都接近水平（`med|tcp_yaw - fish_yaw| = 2.9°`），且固定相机 `96×128` 中鱼体仅约 `14×6` 像素；后续若要进一步把闭环偏航压到 `10–15°` 以内，最直接的杠杆是提高输入图像分辨率（如 `160×120` 或鱼体局部裁剪）或在采数时注入轻微偏航扰动（DAgger / noisy-yaw）让手内相机见过倾斜的鱼。

@@ -493,7 +493,7 @@ def run(app, args, robot_usd: Path, vehicle_usd: Path, fish_usd: Path):
         return dq_full
 
     q_arm_cmd = FRANKA_REST_Q.copy()
-    q_init = build_full_q(q_arm_cmd, 0.08)
+    q_init = build_full_q(q_arm_cmd, 0.0)
     robot.set_joints_default_state(positions=q_init)
     robot.set_joint_positions(q_init)
     robot.apply_action(ArticulationAction(joint_positions=q_init))
@@ -561,18 +561,19 @@ def run(app, args, robot_usd: Path, vehicle_usd: Path, fish_usd: Path):
             mode=args.mode,
             ready_xyz=(bounds.center[0], bounds.center[1], 0.30),
             bin_xyz=(bin_xy[0], bin_xy[1], 0.24),
-            pregrasp_offset_z=0.050,
+            pregrasp_offset_z=args.pregrasp_offset_z,
+            clearance_offset_z=max(args.pregrasp_offset_z, 0.036),
             trigger_dist_3d=0.078,
             trigger_dist_xy=0.022,
             trigger_yaw_rad=math.radians(22.0),
             min_dwell_s=args.dwell_s,
-            grasp_z_floor=z_ground + 0.042,
+            grasp_z_floor=z_ground + 0.044,
             lift_height_z=0.28,
             lift_duration_s=0.95,
-            descend_timeout_s=0.95,
+            descend_timeout_s=0.60,
             close_duration_s=0.48,
             lost_target_timeout_s=0.55,
-            gripper_open_q=0.08,
+            gripper_open_q=0.0,
             gripper_closed_q=0.92,
         ),
     )
@@ -631,8 +632,8 @@ def run(app, args, robot_usd: Path, vehicle_usd: Path, fish_usd: Path):
                     obs_tp, min_depth=0.10, max_depth=2.0, stride=2, workspace_min=w_min, workspace_max=w_max,
                 ))
 
-            # Keep wrist in-hand RealSense active down to 5.5 cm for close-range symmetric alignment.
-            if p_tcp[2] > 0.055 and bounds.contains(p_tcp[0], p_tcp[1], pad=-0.10):
+            # Keep wrist in-hand RealSense active down to low fish-level tracking height.
+            if p_tcp[2] > 0.036 and bounds.contains(p_tcp[0], p_tcp[1], pad=-0.10):
                 obs_ih = read_rgbd_observation(ih_cam, ih_cam_path, "in_hand", now_s)
                 if obs_ih is not None:
                     pts_ih, cols_ih = rgbd_to_world_pointcloud(
@@ -646,7 +647,7 @@ def run(app, args, robot_usd: Path, vehicle_usd: Path, fish_usd: Path):
                 rel_tcp = (pts_arr - p_tcp) @ r_tcp
                 is_robot = (
                     (rel_tcp[:, 2] < -0.014)
-                    | ((rel_tcp[:, 2] < 0.045) & (np.abs(rel_tcp[:, 1]) > 0.022) & (np.abs(rel_tcp[:, 1]) < 0.16)
+                    | ((rel_tcp[:, 2] < 0.045) & (np.abs(rel_tcp[:, 1]) > 0.028) & (np.abs(rel_tcp[:, 1]) < 0.16)
                        & (np.abs(rel_tcp[:, 0]) < 0.10))
                 )
                 return pts_arr[~is_robot], cols_arr[~is_robot]
@@ -839,7 +840,9 @@ def main():
     parser.add_argument("--max-speed", type=float, default=0.08, help="Max roaming speed (m/s; ~0.08 m/s nominal).")
     parser.add_argument("--pause-prob", type=float, default=0.15, help="Start-stop pause probability.")
     parser.add_argument("--dwell-s", type=float, default=0.65,
-                        help="Seconds of continuous steady lock required before descending to catch.")
+                        help="Seconds of continuous steady lock required before closing to catch.")
+    parser.add_argument("--pregrasp-offset-z", type=float, default=0.006,
+                        help="Vertical offset (m) above fish grasp height during tracking (default 0.006 m = near fish level).")
     parser.add_argument("--seed", type=int, default=42, help="RNG seed for roaming path.")
     parser.add_argument("--no-multi-viewport", dest="multi_viewport", action="store_false",
                         help="Disable secondary RealSense viewport windows in GUI mode.")

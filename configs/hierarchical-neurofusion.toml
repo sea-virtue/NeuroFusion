@@ -1,0 +1,62 @@
+# Canonical NeuroFusion Asynchronous Slow-Fast Embodied Architecture (Thesis Ch. 4)
+# Matches Eq. (4-1) through (4-8) and supports all Table 5.1 ablations.
+
+[slow_memory]
+num_slots = 4
+slot_dim = 64
+num_heads = 4
+rgb_dim = 128
+gelsight_dim = 128
+fast_summary_dim = 64
+ref_dim = 16
+stage_dim = 16
+tau_0_s = 0.05
+max_age_s = 2.0
+use_obs_age = true
+
+[fast_memory]
+hidden_dim = 64
+event_dim = 80
+age_embed_dim = 8
+robot_dim = 16
+action_dim = 8
+stage_dim = 16
+ref_dim = 16
+tau_b_s = 0.25
+use_obs_age = true
+use_executed_action = true
+use_slow_reference = true
+
+[dual_action]
+slow_memory_dim = 256
+fast_memory_dim = 64
+robot_dim = 16
+stage_dim = 16
+action_dim = 8
+horizon = 16
+chunk_dt_s = 0.05
+slow_head_kind = "chunk_mlp" # chunk_mlp | act | diffusion_unet | diffusion_transformer
+slow_hidden_dim = 256
+fast_hidden_dim = 128
+residual_scale = 0.35
+subspace_preset = "stage2_pose_and_gripper" # stage1_gripper_only | stage2_pose_and_gripper | pose_only
+gate_mode = "event_hysteresis" # event_hysteresis | always_on | always_off
+gate_beta = 0.70
+gate_kappa = 2.5
+gate_threshold = 1.2
+event_norm_scale = 0.25
+
+[dual_action.safety]
+action_min = [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 0.0, -1.0]
+action_max = [ 1.0,  1.0,  1.0,  1.0,  1.0,  1.0, 0.0,  1.0]
+max_delta  = [ 0.15, 0.15, 0.15, 0.20, 0.20, 0.20, 0.0, 0.25]
+
+[encoders]
+use_raw_encoders = false
+rgb_encoder = "resnet18"
+tactile_encoder = "sparsh_dino_small"
+event_checkpoint = "outputs/gelneuro-sim-80d-20261211/sim-80d.pt"
+event_bin_us = 1000
+event_include_polarity_traces = true
+frozen_encoders = true
+pretrained_encoders = true

@@ -27,20 +27,21 @@ class DynamicGraspConfig:
     mode: str = "catch"  # "track" (continuous pre-grasp following) or "catch" (steady dwell -> grasp & drop)
     ready_xyz: tuple[float, float, float] = (0.44, 0.0, 0.36)
     bin_xyz: tuple[float, float, float] = (0.26, -0.32, 0.24)
-    pregrasp_offset_z: float = 0.050  # hover cleanly 5 cm above fish during steady tracking
+    pregrasp_offset_z: float = 0.006  # track right near fish grasp height with maximally-open jaws
+    clearance_offset_z: float = 0.036  # temporary clearance lift only while approaching/unwinding so jaws never knock fish
     trigger_dist_3d: float = 0.078  # 3D trigger envelope around G~*_t
     trigger_dist_xy: float = 0.022  # horizontal alignment threshold (2.2 cm, within 78.7 mm gripper gap)
     trigger_yaw_rad: float = math.radians(22.0)  # yaw alignment threshold (22 deg)
     min_dwell_s: float = 0.65  # require continuous steady lock before descending to catch
     lift_height_z: float = 0.28
-    grasp_z_floor: float = 0.036  # safety floor above support surface
-    descend_timeout_s: float = 0.90
+    grasp_z_floor: float = 0.044  # safety floor keeping pad bottoms strictly above 33.5 mm tray rim
+    descend_timeout_s: float = 0.60
     close_duration_s: float = 0.48
     lift_duration_s: float = 0.75
     bin_duration_s: float = 0.90
     release_duration_s: float = 0.35
     lost_target_timeout_s: float = 0.55
-    gripper_open_q: float = 0.08
+    gripper_open_q: float = 0.0  # maximum jaw opening for RH-P12-RN during tracking
     gripper_closed_q: float = 0.92
     workspace_radius_max: float = 0.68
     # Anti-windup 180-deg symmetric wrist flip thresholds for panda_joint7 (hard limits +/-2.85 rad).
@@ -228,8 +229,13 @@ class DynamicGraspPlanner:
                     is_unwinding=False,
                 )
 
-            # Algorithm 1 Lines 24-25: servo to pre-grasp pose d_pregrasp above G~*_t with velocity feedforward.
-            pregrasp_pos = grasp_pos + np.array([0.0, 0.0, cfg.pregrasp_offset_z], dtype=np.float64)
+            # Algorithm 1 Lines 24-25: servo to low open-jaw tracking pose right near fish height,
+            # adding smooth clearance lift ONLY during wrist unwinding or large approach misalignment.
+            xy_ratio = float(np.clip((delta_xy - 0.035) / 0.045, 0.0, 1.0))
+            yaw_ratio = float(np.clip((delta_r - math.radians(28.0)) / math.radians(25.0), 0.0, 1.0))
+            need_clear = 1.0 if is_unwinding else max(xy_ratio, yaw_ratio)
+            z_offset = cfg.pregrasp_offset_z + need_clear * max(0.0, cfg.clearance_offset_z - cfg.pregrasp_offset_z)
+            pregrasp_pos = grasp_pos + np.array([0.0, 0.0, z_offset], dtype=np.float64)
             ff_yaw_rate = 0.0 if is_unwinding else self.tracker.estimated_yaw_rate
             return PlannerCommand(
                 self.phase, pregrasp_pos, grasp_rot, cfg.gripper_open_q,
